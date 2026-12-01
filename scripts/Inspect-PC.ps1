@@ -248,9 +248,9 @@ function Get-PanelInfo {
     # rate the same screen lists.
     $r = @{ Width = $null; Height = $null; Inches = $null; Name = $null; MaxHz = $null }
     try {
-        $internalTech = [uint32]0x80000000, 6, 11, 13   # internal, LVDS, embedded DisplayPort, embedded UDI
+        $internalTech = 2147483648, 6, 11, 13   # internal, LVDS, embedded DisplayPort, embedded UDI
         $conn = @(Get-CimInstance -Namespace root\wmi -ClassName WmiMonitorConnectionParams -ErrorAction Stop)
-        $names = @($conn | Where-Object { $internalTech -contains [uint32]$_.VideoOutputTechnology } | ForEach-Object InstanceName)
+        $names = @($conn | Where-Object { $internalTech -contains ([int64]$_.VideoOutputTechnology -band 0xFFFFFFFFL) } | ForEach-Object InstanceName)
         $external = -not $names
         if ($external) { $names = @($conn | ForEach-Object InstanceName) }
         $best = $null; $bestPixels = 0; $monitor = $names | Select-Object -First 1

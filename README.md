@@ -48,6 +48,36 @@ The screen check reads the monitor plugged into the desktop. Storage is the
 total of all the PC's own disks. The flash disk is not counted.
 Desktops have no camera, touch, fingerprint or battery check.
 
+Desktops are also checked on every other spec item Windows can read. Each one
+has its own column in the Sheet, after **Inspection #**:
+
+- CPU cores, threads and cache (for example 14 cores, 20 threads, 24MB on the i5-14500T).
+- RAM type is DDR5. DDR4 fails. LPDDR5 is checked by hand.
+- Disks: the number of SSDs and the size of each. Categories 4 and 5 need two
+  1TB SSDs, so one 2TB disk fails. A hard disk fails.
+- Graphics: Intel UHD Graphics on categories 1 to 3. The graphics memory on
+  categories 4 and 5. The contract says 16GB, but an RTX 4070 has 12GB, so a
+  real RTX 4070 fails this check.
+- Audio: Realtek HD Audio on categories 1 to 3, any sound device on 4 and 5.
+- A wired (RJ-45) network adapter.
+- Form factor: Mini PC on categories 1 to 3, Tower on 4 and 5. A laptop chassis fails.
+- Monitor: the model name, 16:9, and the refresh rate (75Hz, 144Hz on the
+  Z27n G2, 240Hz on the OMEN 32c).
+- A keyboard and a mouse are connected.
+- The Wi-Fi card is the Intel AX211 named in the contract.
+- Bluetooth version: 5.2 on categories 1 to 3, 5.3 on 4 and 5.
+- The self-healing BIOS (HP Sure Start).
+
+When Windows cannot read one of these, or its reading may be incomplete, the
+item is *Check by hand*. It never fails a good PC. A monitor often lists fewer
+refresh rates than it has, so a low reading is also *Check by hand*.
+
+Windows cannot see the rest of the desktop contract. The notes list it after
+**Check by eye**: the keyboard (UK layout, numeric keypad, backlight), the
+mouse (buttons, dpi), ports and audio jacks, DisplayPort and HDMI cables, Type G
+power cables, the Kensington slot, the monitor stand and curved screen, USB
+control in the BIOS, the eco labels, and the 3-year warranty.
+
 ### How the category is found
 
 The category is detected, never asked. The PC's model name gives the contract
@@ -73,13 +103,13 @@ Each check is **Meets spec**, **Above spec**, **Below spec** or **Check by hand*
 The PC **FAILs** on any *Below spec*, and when the model, CPU, RAM, storage,
 graphics (laptop categories 7 and 8, desktop categories 4 and 5), Wi-Fi 6E
 card, Windows 11 Pro or activation cannot be read. *Check by hand* on the
-screen, touch, fingerprint reader, battery, Bluetooth, camera or TPM only goes
-into the notes. The laptop amendment lists only CPU, graphics, RAM, storage and
+screen, touch, fingerprint reader, battery, Bluetooth, camera, TPM or any of
+the desktop items above only goes into the notes. The laptop amendment lists only CPU, graphics, RAM, storage and
 screen for the alternative models, so the fingerprint and battery checks are
 skipped for them.
-Things Windows cannot see (keyboard backlight, ports, carry bag, privacy
-shutter, power adapter) are listed on the Sheet's **Contract Specs** tab
-for a look by eye.
+For laptops, things Windows cannot see (keyboard backlight, ports, carry bag,
+privacy shutter, power adapter) are listed on the Sheet's **Contract Specs**
+tab for a look by eye.
 
 ## Set up a flash disk
 
@@ -131,7 +161,7 @@ One-time setup, done by the Sheet owner:
 
 After that every inspection uploads its own row, **once**. A PC that is
 inspected again (for example after a Wi-Fi card was added) gets a **new row**;
-earlier rows stay, and the Sheet's last column, **Inspection #**, numbers them
+earlier rows stay, and the Sheet's **Inspection #** column (column 50) numbers them
 (1 = first inspection of that serial number, 2 = next, ...). Nothing is
 queued or re-sent by other PCs, so old failed uploads can never come back.
 If a PC could not upload (no internet), its row is in `inspection-log.csv`

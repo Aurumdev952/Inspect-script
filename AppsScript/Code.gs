@@ -11,33 +11,96 @@ var SHEET_NAME = 'Inspections';
 // after "gid=" in the Sheet's URL (e.g. ...edit#gid=1001 -> 1001).
 var SHEET_GID = 1001;
 
+var NUMBER_KEY = 'inspectionNumber';
+
+// [key the PC sends, Sheet header], in column order. 'Inspection #' stays in
+// column 50, where the live Sheet already has it.
 var COLUMNS = [
-  'timestamp', 'inspector', 'serialNumber', 'hostname', 'manufacturer', 'model', 'category',
-  'categorySource', 'contractModel', 'overallResult', 'notes', 'modelCheck', 'cpuModel',
-  'cpuCheck', 'ramGB', 'ramCheck', 'diskGB', 'diskMediaType', 'storageCheck', 'gpuNames',
-  'gpuCheck', 'screen', 'displayCheck', 'touchScreen', 'touchCheck', 'fingerprintReader',
-  'fingerprintCheck', 'batteryWh', 'batteryCheck', 'wifi6eCheck', 'bluetooth', 'bluetoothCheck',
-  'camera', 'cameraCheck', 'tpmVersion', 'tpmCheck', 'biosVersion', 'os', 'osBuild', 'osCheck',
-  'activationCheck', 'condition', 'diskPowerOnHours', 'wifiAdapter', 'wifiDriverVersion',
-  'networkDriverStatus', 'wifiConnected', 'internetOk', 'toolVersion'
+  ['timestamp', 'Timestamp'],
+  ['inspector', 'Inspector'],
+  ['serialNumber', 'Serial Number'],
+  ['hostname', 'Hostname'],
+  ['manufacturer', 'Manufacturer'],
+  ['model', 'Model'],
+  ['category', 'Category'],
+  ['categorySource', 'Category From'],
+  ['contractModel', 'Contract Model'],
+  ['overallResult', 'Overall Result'],
+  ['notes', 'Notes'],
+  ['modelCheck', 'Model Check'],
+  ['cpuModel', 'CPU'],
+  ['cpuCheck', 'CPU Check'],
+  ['ramGB', 'RAM (GB)'],
+  ['ramCheck', 'RAM Check'],
+  ['diskGB', 'Disk (GB)'],
+  ['diskMediaType', 'Disk Type'],
+  ['storageCheck', 'Storage Check'],
+  ['gpuNames', 'Graphics'],
+  ['gpuCheck', 'Graphics Check'],
+  ['screen', 'Screen'],
+  ['displayCheck', 'Screen Check'],
+  ['touchScreen', 'Touch Screen'],
+  ['touchCheck', 'Touch Check'],
+  ['fingerprintReader', 'Fingerprint Reader'],
+  ['fingerprintCheck', 'Fingerprint Check'],
+  ['batteryWh', 'Battery (Wh)'],
+  ['batteryCheck', 'Battery Check'],
+  ['wifi6eCheck', 'Wi-Fi 6E Check'],
+  ['bluetooth', 'Bluetooth'],
+  ['bluetoothCheck', 'Bluetooth Check'],
+  ['camera', 'Camera'],
+  ['cameraCheck', 'Camera Check'],
+  ['tpmVersion', 'TPM Version'],
+  ['tpmCheck', 'TPM Check'],
+  ['biosVersion', 'BIOS Version'],
+  ['os', 'OS'],
+  ['osBuild', 'OS Build'],
+  ['osCheck', 'OS Check'],
+  ['activationCheck', 'Activation Check'],
+  ['condition', 'Condition (New?)'],
+  ['diskPowerOnHours', 'Disk Power-On Hours'],
+  ['wifiAdapter', 'Wi-Fi Adapter'],
+  ['wifiDriverVersion', 'Wi-Fi Driver Version'],
+  ['networkDriverStatus', 'Network Driver Status'],
+  ['wifiConnected', 'Wi-Fi Connected'],
+  ['internetOk', 'Internet OK'],
+  ['toolVersion', 'Tool Version'],
+  // Filled in by this script, not sent by the PC: 1 for the first inspection
+  // of a serial number in this tab, 2 for the next one, and so on.
+  [NUMBER_KEY, 'Inspection #'],
+  // Added after 'Inspection #' so rows written by older versions stay aligned.
+  ['cpuCores', 'CPU Cores / Threads / Cache'],
+  ['cpuCoresCheck', 'CPU Cores Check'],
+  ['ramType', 'RAM Type'],
+  ['ramTypeCheck', 'RAM Type Check'],
+  ['disks', 'Disks'],
+  ['disksCheck', 'Disks Check'],
+  ['igpuCheck', 'Intel Graphics Check'],
+  ['gpuMemoryGB', 'Graphics Memory (GB)'],
+  ['gpuMemoryCheck', 'Graphics Memory Check'],
+  ['audio', 'Audio'],
+  ['audioCheck', 'Audio Check'],
+  ['ethernet', 'Ethernet'],
+  ['ethernetCheck', 'Ethernet Check'],
+  ['chassisTypes', 'Chassis Type'],
+  ['formFactorCheck', 'Form Factor Check'],
+  ['monitorModelCheck', 'Monitor Model Check'],
+  ['monitorAspectCheck', 'Aspect Ratio Check'],
+  ['monitorMaxHz', 'Monitor Max Hz'],
+  ['monitorRefreshCheck', 'Refresh Rate Check'],
+  ['keyboards', 'Keyboard'],
+  ['keyboardCheck', 'Keyboard Check'],
+  ['mice', 'Mouse'],
+  ['mouseCheck', 'Mouse Check'],
+  ['wifiModelCheck', 'Wi-Fi Model Check'],
+  ['bluetoothLmp', 'Bluetooth LMP'],
+  ['bluetoothVersionCheck', 'Bluetooth Version Check'],
+  ['sureStart', 'HP Sure Start'],
+  ['sureStartCheck', 'Sure Start Check']
 ];
 
-// Filled in by this script, not sent by the PC: 1 for the first inspection of
-// a serial number in this tab, 2 for the next one, and so on.
-var NUMBER_HEADER = 'Inspection #';
-
-var HEADER_ROW = [
-  'Timestamp', 'Inspector', 'Serial Number', 'Hostname', 'Manufacturer', 'Model', 'Category',
-  'Category From', 'Contract Model', 'Overall Result', 'Notes', 'Model Check', 'CPU', 'CPU Check',
-  'RAM (GB)', 'RAM Check', 'Disk (GB)', 'Disk Type', 'Storage Check', 'Graphics', 'Graphics Check',
-  'Screen', 'Screen Check', 'Touch Screen', 'Touch Check', 'Fingerprint Reader',
-  'Fingerprint Check', 'Battery (Wh)', 'Battery Check', 'Wi-Fi 6E Check', 'Bluetooth',
-  'Bluetooth Check', 'Camera', 'Camera Check', 'TPM Version', 'TPM Check', 'BIOS Version', 'OS',
-  'OS Build', 'OS Check', 'Activation Check', 'Condition (New?)', 'Disk Power-On Hours',
-  'Wi-Fi Adapter', 'Wi-Fi Driver Version', 'Network Driver Status', 'Wi-Fi Connected',
-  'Internet OK', 'Tool Version',
-  NUMBER_HEADER
-];
+var KEYS = COLUMNS.map(function (c) { return c[0]; });
+var HEADER_ROW = COLUMNS.map(function (c) { return c[1]; });
 
 function doPost(e) {
   // One upload at a time: two requests can't both pass the duplicate check
@@ -57,6 +120,9 @@ function handlePost_(e) {
     sheet.appendRow(HEADER_ROW);
   } else if (sheet.getLastColumn() < HEADER_ROW.length) {
     // Sheet was created by an older version - add the new column headers.
+    if (sheet.getMaxColumns() < HEADER_ROW.length) {
+      sheet.insertColumnsAfter(sheet.getMaxColumns(), HEADER_ROW.length - sheet.getMaxColumns());
+    }
     sheet.getRange(1, 1, 1, HEADER_ROW.length).setValues([HEADER_ROW]);
   }
 
@@ -78,8 +144,11 @@ function handlePost_(e) {
       .setMimeType(ContentService.MimeType.JSON);
   }
 
-  var row = COLUMNS.map(function (key) { return data[key] !== undefined ? data[key] : ''; });
-  row.push(found.count + 1);
+  // A PC running an older tool version sends fewer keys; its new cells stay blank.
+  var row = KEYS.map(function (key) {
+    if (key === NUMBER_KEY) return found.count + 1;
+    return data[key] !== undefined ? data[key] : '';
+  });
   sheet.appendRow(row);
 
   return ContentService
@@ -107,11 +176,12 @@ function findInspections_(sheet, serialNumber, timestamp) {
   var lastRow = sheet.getLastRow();
   if (!serial || lastRow < 2) return result;
 
-  var serialIdx = COLUMNS.indexOf('serialNumber');
-  var tsIdx = COLUMNS.indexOf('timestamp');
-  var inspectorIdx = COLUMNS.indexOf('inspector');
+  var serialIdx = KEYS.indexOf('serialNumber');
+  var tsIdx = KEYS.indexOf('timestamp');
+  var inspectorIdx = KEYS.indexOf('inspector');
   var tz = SpreadsheetApp.getActiveSpreadsheet().getSpreadsheetTimeZone();
-  var values = sheet.getRange(2, 1, lastRow - 1, COLUMNS.length).getValues();
+  var width = Math.max(serialIdx, tsIdx, inspectorIdx) + 1;
+  var values = sheet.getRange(2, 1, lastRow - 1, width).getValues();
 
   // Sheets turns "2026-10-23 11:23:47" into a date; turn it back into text
   // before comparing with what the PC sent.

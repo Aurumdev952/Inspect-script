@@ -198,15 +198,22 @@ Write-Host "`n[2/3] Contract checks" -ForegroundColor Cyan
 $hwTimer = [Diagnostics.Stopwatch]::StartNew()
 
 function Get-InternalDiskInfo {
-    # Total size of the PC's own disks, in decimal GB (1000^3, the unit disks
-    # are sold in): desktop categories 4 and 5 have two 1TB SSDs. USB and SD
-    # disks are left out, so the inspection flash disk never counts.
-    $r = @{ GB = $null; Count = $null }
+    # The PC's own disks, sizes in decimal GB (1000^3, the unit disks are sold
+    # in): total, count, and each disk with its media type and bus (desktop
+    # categories 4 and 5 have two 1TB SSDs). USB and SD disks are left out,
+    # so the inspection flash disk never counts.
+    $r = @{ GB = $null; Count = $null; Disks = $null }
     try {
         $disks = @(Get-PhysicalDisk -ErrorAction Stop |
             Where-Object { "$($_.BusType)" -notin 'USB', 'SD', 'MMC', 'File Backed Virtual' -and $_.Size -gt 0 })
         if ($disks) {
             $r.GB = [math]::Round(($disks | Measure-Object Size -Sum).Sum / 1000000000, 0); $r.Count = $disks.Count
+            $r.Disks = @($disks | ForEach-Object {
+                [pscustomobject]@{
+                    GB = [math]::Round($_.Size / 1000000000, 0)
+                    MediaType = if ("$($_.MediaType)" -in 'SSD', 'HDD') { "$($_.MediaType)" } else { $null }
+                    Bus = "$($_.BusType)"
+                } })
             return $r
         }
     } catch { Write-DetailLog "Physical disk list failed: $($_.Exception.Message)" }
@@ -237,8 +244,9 @@ function Get-PanelInfo {
     # Native resolution and size of the built-in screen, from the panel's own
     # EDID data (the Windows desktop resolution can be set lower). A desktop
     # has no built-in screen, so its biggest connected monitor is read
-    # instead, with the monitor's model name.
-    $r = @{ Width = $null; Height = $null; Inches = $null; Name = $null }
+    # instead, with the monitor's model name. MaxHz is the fastest refresh
+    # rate the same screen lists.
+    $r = @{ Width = $null; Height = $null; Inches = $null; Name = $null; MaxHz = $null }
     try {
         $internalTech = [uint32]0x80000000, 6, 11, 13   # internal, LVDS, embedded DisplayPort, embedded UDI
         $conn = @(Get-CimInstance -Namespace root\wmi -ClassName WmiMonitorConnectionParams -ErrorAction Stop)
@@ -246,14 +254,19 @@ function Get-PanelInfo {
         $external = -not $names
         if ($external) { $names = @($conn | ForEach-Object InstanceName) }
         $best = $null; $bestPixels = 0; $monitor = $names | Select-Object -First 1
-        foreach ($listed in @(Get-CimInstance -Namespace root\wmi -ClassName WmiMonitorListedSupportedSourceModes -ErrorAction Stop |
-                Where-Object { $names -contains $_.InstanceName })) {
-            foreach ($mode in $listed.MonitorSourceModes) {
+        $listed = @(Get-CimInstance -Namespace root\wmi -ClassName WmiMonitorListedSupportedSourceModes -ErrorAction Stop |
+            Where-Object { $names -contains $_.InstanceName })
+        foreach ($l in $listed) {
+            foreach ($mode in $l.MonitorSourceModes) {
                 $pixels = [int]$mode.HorizontalActivePixels * [int]$mode.VerticalActivePixels
-                if ($pixels -gt $bestPixels) { $best = $mode; $bestPixels = $pixels; $monitor = $listed.InstanceName }
+                if ($pixels -gt $bestPixels) { $best = $mode; $bestPixels = $pixels; $monitor = $l.InstanceName }
             }
         }
         if ($best) { $r.Width = [int]$best.HorizontalActivePixels; $r.Height = [int]$best.VerticalActivePixels }
+        $hz = @($listed | Where-Object InstanceName -eq $monitor | ForEach-Object { $_.MonitorSourceModes } |
+            Where-Object { $_.VerticalRefreshRateDenominator -gt 0 } |
+            ForEach-Object { [double]$_.VerticalRefreshRateNumerator / $_.VerticalRefreshRateDenominator })
+        if ($hz) { $r.MaxHz = [math]::Round(($hz | Measure-Object -Maximum).Maximum, 2) }
         if ($external) {
             $id = Get-CimInstance -Namespace root\wmi -ClassName WmiMonitorID -ErrorAction SilentlyContinue |
                 Where-Object InstanceName -eq $monitor | Select-Object -First 1
@@ -291,12 +304,111 @@ function Get-TpmVersion {
     return $null
 }
 
+function Get-RamType {
+    $names = @{ 20 = 'DDR'; 21 = 'DDR2'; 24 = 'DDR3'; 26 = 'DDR4'; 27 = 'LPDDR'; 28 = 'LPDDR2'; 29 = 'LPDDR3'; 30 = 'LPDDR4'; 34 = 'DDR5'; 35 = 'LPDDR5' }
+    try {
+        $types = @(Get-CimInstance Win32_PhysicalMemory -ErrorAction Stop |
+            ForEach-Object { $names[[int]$_.SMBIOSMemoryType] } | Where-Object { $_ } | Select-Object -Unique)
+        if ($types) { return $types -join '+' }
+    } catch { Write-DetailLog "RAM type failed: $($_.Exception.Message)" }
+    return $null
+}
+
+function ConvertTo-UInt64($Value) {
+    # Display driver registry values are a QWORD, a DWORD (read back as a
+    # signed Int32), or the same bytes as REG_BINARY, depending on the driver.
+    if ($Value -is [byte[]]) {
+        if ($Value.Length -ge 8) { return [BitConverter]::ToUInt64($Value, 0) }
+        if ($Value.Length -ge 4) { return [uint64][BitConverter]::ToUInt32($Value, 0) }
+        return $null
+    }
+    if ($Value -is [int]) { return [uint64][BitConverter]::ToUInt32([BitConverter]::GetBytes($Value), 0) }
+    if ($null -ne $Value) { return [uint64]$Value }
+    return $null
+}
+
+function Get-NvidiaMemoryGB {
+    # Win32_VideoController.AdapterRAM stops at 4GB, so the size is read from
+    # the display driver's registry entry. The older MemorySize value has the
+    # same 4GB limit, so a reading at that limit says nothing.
+    $class = 'HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}'
+    try {
+        $sizes = foreach ($k in @(Get-ChildItem $class -ErrorAction Stop | Where-Object PSChildName -match '^\d{4}$')) {
+            $p = Get-ItemProperty $k.PSPath -ErrorAction SilentlyContinue
+            if ("$($p.DriverDesc)" -notmatch 'NVIDIA') { continue }
+            $q = ConvertTo-UInt64 $p.'HardwareInformation.qwMemorySize'
+            if ($q) { $q; continue }
+            $d = ConvertTo-UInt64 $p.'HardwareInformation.MemorySize'
+            if ($d -and $d -lt 4GB * 0.99) { $d }
+        }
+        if ($sizes) { return [math]::Round(($sizes | Measure-Object -Maximum).Maximum / 1GB, 1) }
+    } catch { Write-DetailLog "GPU memory failed: $($_.Exception.Message)" }
+    return $null
+}
+
+function Get-EthernetAdapterName {
+    # The PC's own wired adapter; a USB Ethernet dongle does not count.
+    try {
+        $a = Get-NetAdapter -Physical -ErrorAction Stop |
+            Where-Object { $_.NdisPhysicalMedium -eq 14 -and "$($_.PnPDeviceID)" -notlike 'USB\*' } | Select-Object -First 1
+        if ($a) { return $a.InterfaceDescription }
+        return $null
+    } catch { Write-DetailLog "Get-NetAdapter failed: $($_.Exception.Message)" }
+    try {
+        $a = Get-CimInstance Win32_NetworkAdapter -Filter 'PhysicalAdapter = TRUE' -ErrorAction Stop |
+            Where-Object { $_.Name -notmatch 'Wi-?Fi|Wireless|WLAN|802\.11|Bluetooth|Virtual' -and "$($_.PNPDeviceID)" -notlike 'USB\*' } |
+            Select-Object -First 1
+        if ($a) { return $a.Name }
+    } catch { Write-DetailLog "Network adapter list failed: $($_.Exception.Message)" }
+    return $null
+}
+
+function Get-InputDeviceNames([string]$Class) {
+    # Win32_Keyboard / Win32_PointingDevice. PS/2 entries are left out: these
+    # PCs have no PS/2 port, so such an entry is the firmware's, not a device.
+    try {
+        return @(Get-CimInstance $Class -ErrorAction Stop |
+            Where-Object { "$($_.Status)" -in '', 'OK' -and "$($_.Description) $($_.PNPDeviceID)" -notmatch 'PS/2|ACPI\\' } |
+            ForEach-Object Description)
+    } catch { Write-DetailLog "$Class failed: $($_.Exception.Message)" }
+    return $null
+}
+
+function Get-BluetoothLmpVersion {
+    # The radio is the Bluetooth-class device on the USB or PCI bus; paired
+    # devices (BTHENUM, BTHLE) do not carry the LMP version.
+    $lmpKey = '^DEVPKEY_Bluetooth_RadioLmpVersion$|^\{A92F26CA-EDA7-4B1D-9DB2-27B68AA5A2EB\}\s*4$'
+    try {
+        $radios = @(Get-PnpDevice -Class Bluetooth -PresentOnly -ErrorAction Stop | Where-Object InstanceId -match '^(USB|PCI)\\')
+        $lmp = foreach ($radio in $radios) {
+            Get-PnpDeviceProperty -InstanceId $radio.InstanceId -ErrorAction SilentlyContinue |
+                Where-Object { $_.KeyName -match $lmpKey -and $null -ne $_.Data } | ForEach-Object { [int]$_.Data }
+        }
+        if ($lmp) { return ($lmp | Measure-Object -Maximum).Maximum }
+    } catch { Write-DetailLog "Bluetooth LMP version failed: $($_.Exception.Message)" }
+    return $null
+}
+
+function Get-SureStartSettings {
+    # HP business PCs expose their BIOS settings over WMI. Returns the Sure
+    # Start settings (an empty list when there are none), or $null when the
+    # HP BIOS cannot be read (not an HP, or the namespace is missing).
+    try {
+        $settings = @(Get-CimInstance -Namespace root\HP\InstrumentedBIOS -ClassName HP_BIOSSetting -ErrorAction Stop |
+            Where-Object { $_.Name -match 'Sure Start' } |
+            ForEach-Object { "$($_.Name)=$(if ($null -ne $_.CurrentValue) { $_.CurrentValue } else { $_.Value })" })
+        return , $settings
+    } catch { Write-DetailLog "HP BIOS settings not readable: $($_.Exception.Message)" }
+    return $null
+}
+
 # --- Gather hardware/OS facts ---
 $bios = Get-CimInstance Win32_BIOS
 $cs   = Get-CimInstance Win32_ComputerSystem
 $os   = Get-CimInstance Win32_OperatingSystem
 $cpu  = Get-CimInstance Win32_Processor | Select-Object -First 1
 $pnp  = @(try { Get-CimInstance Win32_PnPEntity -ErrorAction Stop } catch { })
+$enclosure = try { Get-CimInstance Win32_SystemEnclosure -ErrorAction Stop | Select-Object -First 1 } catch { Write-DetailLog "Enclosure failed: $($_.Exception.Message)"; $null }
 $panel = Get-PanelInfo
 $diskInfo = Get-InternalDiskInfo
 
@@ -328,6 +440,20 @@ $facts = @{
     BatteryWh       = Get-BatteryDesignWh
     OsCaption       = $os.Caption
     Activation      = $null
+    CpuCores        = $cpu.NumberOfCores
+    CpuThreads      = $cpu.NumberOfLogicalProcessors
+    CpuL3KB         = if ($cpu.L3CacheSize) { $cpu.L3CacheSize } else { $null }
+    RamType         = Get-RamType
+    Disks           = $diskInfo.Disks
+    GpuMemoryGB     = Get-NvidiaMemoryGB
+    AudioDevices    = @(try { Get-CimInstance Win32_SoundDevice -ErrorAction Stop | ForEach-Object Name } catch { Write-DetailLog "Sound devices failed: $($_.Exception.Message)" })
+    EthernetAdapter = Get-EthernetAdapterName
+    ChassisTypes    = @($enclosure.ChassisTypes | Where-Object { $_ })
+    MonitorMaxHz    = $panel.MaxHz
+    Keyboards       = Get-InputDeviceNames Win32_Keyboard
+    PointingDevices = Get-InputDeviceNames Win32_PointingDevice
+    BluetoothLmp    = Get-BluetoothLmpVersion
+    SureStartSettings = Get-SureStartSettings
 }
 
 # Best-effort "new / unused" check: disk power-on hours (when the storage
@@ -362,13 +488,19 @@ if ($eval.Model) {
     Write-Host ("  {0} category {1}: {2}{3}  [{4}]" -f $eval.Model.Contract.Name, $eval.Model.Category, $eval.Model.Name, $alt, $eval.Source) -ForegroundColor Cyan
 }
 $checkLabels = [ordered]@{
-    model = 'Model'; cpu = 'CPU'; ram = 'RAM'; storage = 'Storage'; gpu = 'Graphics'; display = 'Screen'
-    touch = 'Touch'; fingerprint = 'Fingerprint'; battery = 'Battery'; wifi6e = 'Wi-Fi 6E'
-    bluetooth = 'Bluetooth'; camera = 'Camera'; tpm = 'TPM'; os = 'Windows'; activation = 'Activation'
+    model = 'Model'; cpu = 'CPU'; cpuCores = 'CPU cores'; ram = 'RAM'; ramType = 'RAM type'; storage = 'Storage'; disks = 'Disks'
+    gpu = 'Graphics'; igpu = 'Graphics'; gpuMemory = 'GPU memory'; display = 'Screen'; monitorModel = 'Monitor'
+    monitorAspect = 'Aspect ratio'; monitorRefresh = 'Refresh rate'; touch = 'Touch'; fingerprint = 'Fingerprint'
+    battery = 'Battery'; audio = 'Audio'; formFactor = 'Form factor'; wifi6e = 'Wi-Fi 6E'; wifiModel = 'Wi-Fi model'
+    bluetooth = 'Bluetooth'; bluetoothVersion = 'BT version'; camera = 'Camera'; ethernet = 'Ethernet'
+    keyboard = 'Keyboard'; mouse = 'Mouse'; sureStart = 'Sure Start'; tpm = 'TPM'; os = 'Windows'; activation = 'Activation'
 }
 foreach ($c in $eval.Checks) {
     $color = @{ Meets = 'Green'; Above = 'Green'; Below = 'Red'; Unknown = $(if ($c.Core) { 'Red' } else { 'DarkYellow' }) }[$c.Status]
     Write-Host ("  {0,-12}: {1}" -f $checkLabels[$c.Key], $c.Text) -ForegroundColor $color
+}
+if ($eval.ByEye) {
+    Write-Host ("  {0,-12}: {1}" -f 'Check by eye', ($eval.ByEye -join '; ')) -ForegroundColor DarkYellow
 }
 if (-not $eval.Model) {
     Write-Host ("  {0,-12}: {1}" -f 'Seen', "$($facts.CpuName); $($facts.RamGB)GB RAM; $($facts.DiskGB)GB $($facts.DiskMediaType)") -ForegroundColor Gray
@@ -381,6 +513,7 @@ $overallResult = if ($overallPass) { 'PASS' } else { 'FAIL' }
 
 $notes = @($eval.Failed | ForEach-Object { "$($checkLabels[$_.Key]): $($_.Text)" })
 if ($eval.ByHand) { $notes += 'Check by hand: ' + (($eval.ByHand | ForEach-Object { $checkLabels[$_.Key] }) -join ', ') }
+if ($eval.ByEye) { $notes += 'Check by eye: ' + ($eval.ByEye -join '; ') }
 if ($condition -like 'Unverified*') { $notes += 'Condition needs manual confirmation' }
 $notesText = ($notes -join '; ')
 
@@ -439,6 +572,34 @@ $record = [ordered]@{
     wifiConnected     = $network.wifiConnected
     internetOk        = [bool]$network.internetOk
     toolVersion       = $ToolVersion
+    cpuCores          = $(if ($facts.CpuCores) { "$($facts.CpuCores) cores, $($facts.CpuThreads) threads, $(if ($facts.CpuL3KB) { [math]::Round($facts.CpuL3KB / 1024) } else { '?' })MB cache" } else { '' })
+    cpuCoresCheck     = Get-CheckText cpuCores
+    ramType           = $facts.RamType
+    ramTypeCheck      = Get-CheckText ramType
+    disks             = (@($facts.Disks | Where-Object { $_ } | ForEach-Object { "$($_.GB)GB $(if ($_.MediaType) { $_.MediaType } else { 'type unknown' }) $($_.Bus)" }) -join ' + ')
+    disksCheck        = Get-CheckText disks
+    igpuCheck         = Get-CheckText igpu
+    gpuMemoryGB       = $facts.GpuMemoryGB
+    gpuMemoryCheck    = Get-CheckText gpuMemory
+    audio             = ($facts.AudioDevices -join '; ')
+    audioCheck        = Get-CheckText audio
+    ethernet          = $facts.EthernetAdapter
+    ethernetCheck     = Get-CheckText ethernet
+    chassisTypes      = ($facts.ChassisTypes -join ', ')
+    formFactorCheck   = Get-CheckText formFactor
+    monitorModelCheck = Get-CheckText monitorModel
+    monitorAspectCheck = Get-CheckText monitorAspect
+    monitorMaxHz      = $facts.MonitorMaxHz
+    monitorRefreshCheck = Get-CheckText monitorRefresh
+    keyboards         = (@($facts.Keyboards | Select-Object -Unique) -join '; ')
+    keyboardCheck     = Get-CheckText keyboard
+    mice              = (@($facts.PointingDevices | Select-Object -Unique) -join '; ')
+    mouseCheck        = Get-CheckText mouse
+    wifiModelCheck    = Get-CheckText wifiModel
+    bluetoothLmp      = $facts.BluetoothLmp
+    bluetoothVersionCheck = Get-CheckText bluetoothVersion
+    sureStart         = (@($facts.SureStartSettings) -join '; ')
+    sureStartCheck    = Get-CheckText sureStart
 }
 
 $script:UsageCtx.serialNumber = $serialNumber

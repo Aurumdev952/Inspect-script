@@ -1,10 +1,11 @@
 <#
 .SYNOPSIS
-  Inspects a delivered laptop against the Lot 2 laptops contract
-  (000008/G/ICB/2024/2025/RISA, SALTEL, Amendment No. 2): categories 5-8 and
-  their approved alternative models, specs in Lot2-Spec.ps1. Makes sure the
-  Wi-Fi driver works and Wi-Fi is configured, and uploads one record to a
-  shared Google Sheet via an Apps Script webhook.
+  Inspects a delivered PC against the RISA contracts in Contract-Spec.ps1:
+  Lot 2 laptops (000008/G/ICB/2024/2025/RISA, SALTEL) categories 5-8 with
+  their approved alternatives, and Desktops (000002/G/ICB/2024/2025/RISA,
+  MAICO LTD) categories 1-5. The contract and category are detected from the
+  PC itself. Makes sure the Wi-Fi driver works and Wi-Fi is configured, and
+  uploads one record to a shared Google Sheet via an Apps Script webhook.
 
 .USAGE
   Easiest: double-click PC-Inspection.exe on the flash disk. It runs this
@@ -42,7 +43,7 @@ if (-not $LogPath)            { $LogPath            = Join-Path $FlashRoot 'insp
 if (-not $DriversDir)         { $DriversDir         = Join-Path $FlashRoot 'drivers' }
 
 . (Join-Path $PSScriptRoot 'Setup-Network.ps1')
-. (Join-Path $PSScriptRoot 'Lot2-Spec.ps1')
+. (Join-Path $PSScriptRoot 'Contract-Spec.ps1')
 
 $ProgressPreference = 'SilentlyContinue'   # progress bars make web calls and zips much slower
 $runTimer = [Diagnostics.Stopwatch]::StartNew()
@@ -193,20 +194,32 @@ if ($SkipNetwork) {
 }
 Write-Took 'network' $netTimer
 
-Write-Host "`n[2/3] Laptop checks (Lot 2 contract)" -ForegroundColor Cyan
+Write-Host "`n[2/3] Contract checks" -ForegroundColor Cyan
 $hwTimer = [Diagnostics.Stopwatch]::StartNew()
 
-function Get-PrimaryDiskSizeGB {
-    # Decimal GB (1000^3), the unit the disk is sold in.
+function Get-InternalDiskInfo {
+    # Total size of the PC's own disks, in decimal GB (1000^3, the unit disks
+    # are sold in): desktop categories 4 and 5 have two 1TB SSDs. USB and SD
+    # disks are left out, so the inspection flash disk never counts.
+    $r = @{ GB = $null; Count = $null }
+    try {
+        $disks = @(Get-PhysicalDisk -ErrorAction Stop |
+            Where-Object { "$($_.BusType)" -notin 'USB', 'SD', 'MMC', 'File Backed Virtual' -and $_.Size -gt 0 })
+        if ($disks) {
+            $r.GB = [math]::Round(($disks | Measure-Object Size -Sum).Sum / 1000000000, 0); $r.Count = $disks.Count
+            return $r
+        }
+    } catch { Write-DetailLog "Physical disk list failed: $($_.Exception.Message)" }
     try {
         $disk = Get-Partition -DriveLetter C -ErrorAction Stop | Get-Disk -ErrorAction Stop
-        return [math]::Round($disk.Size / 1000000000, 0)
+        $r.GB = [math]::Round($disk.Size / 1000000000, 0); $r.Count = 1
     } catch {
         try {
-            $drive = Get-CimInstance Win32_DiskDrive -ErrorAction Stop | Select-Object -First 1
-            return [math]::Round($drive.Size / 1000000000, 0)
-        } catch { return $null }
+            $drive = Get-CimInstance Win32_DiskDrive -ErrorAction Stop | Where-Object InterfaceType -ne 'USB' | Select-Object -First 1
+            if ($drive) { $r.GB = [math]::Round($drive.Size / 1000000000, 0); $r.Count = 1 }
+        } catch {}
     }
+    $r
 }
 
 function Get-PrimaryDiskMediaType {
@@ -222,19 +235,32 @@ function Get-PrimaryDiskMediaType {
 
 function Get-PanelInfo {
     # Native resolution and size of the built-in screen, from the panel's own
-    # EDID data (the Windows desktop resolution can be set lower).
-    $r = @{ Width = $null; Height = $null; Inches = $null }
+    # EDID data (the Windows desktop resolution can be set lower). A desktop
+    # has no built-in screen, so its biggest connected monitor is read
+    # instead, with the monitor's model name.
+    $r = @{ Width = $null; Height = $null; Inches = $null; Name = $null }
     try {
         $internalTech = [uint32]0x80000000, 6, 11, 13   # internal, LVDS, embedded DisplayPort, embedded UDI
         $conn = @(Get-CimInstance -Namespace root\wmi -ClassName WmiMonitorConnectionParams -ErrorAction Stop)
         $names = @($conn | Where-Object { $internalTech -contains [uint32]$_.VideoOutputTechnology } | ForEach-Object InstanceName)
-        if (-not $names) { $names = @($conn | ForEach-Object InstanceName) }
-        $modes = @(Get-CimInstance -Namespace root\wmi -ClassName WmiMonitorListedSupportedSourceModes -ErrorAction Stop |
-            Where-Object { $names -contains $_.InstanceName } | ForEach-Object { $_.MonitorSourceModes })
-        $best = $modes | Sort-Object { [int]$_.HorizontalActivePixels * [int]$_.VerticalActivePixels } -Descending | Select-Object -First 1
+        $external = -not $names
+        if ($external) { $names = @($conn | ForEach-Object InstanceName) }
+        $best = $null; $bestPixels = 0; $monitor = $names | Select-Object -First 1
+        foreach ($listed in @(Get-CimInstance -Namespace root\wmi -ClassName WmiMonitorListedSupportedSourceModes -ErrorAction Stop |
+                Where-Object { $names -contains $_.InstanceName })) {
+            foreach ($mode in $listed.MonitorSourceModes) {
+                $pixels = [int]$mode.HorizontalActivePixels * [int]$mode.VerticalActivePixels
+                if ($pixels -gt $bestPixels) { $best = $mode; $bestPixels = $pixels; $monitor = $listed.InstanceName }
+            }
+        }
         if ($best) { $r.Width = [int]$best.HorizontalActivePixels; $r.Height = [int]$best.VerticalActivePixels }
+        if ($external) {
+            $id = Get-CimInstance -Namespace root\wmi -ClassName WmiMonitorID -ErrorAction SilentlyContinue |
+                Where-Object InstanceName -eq $monitor | Select-Object -First 1
+            if ($id) { $r.Name = (-join ($id.UserFriendlyName | Where-Object { $_ } | ForEach-Object { [char]$_ })).Trim() }
+        }
         $p = Get-CimInstance -Namespace root\wmi -ClassName WmiMonitorBasicDisplayParams -ErrorAction Stop |
-            Where-Object { $names -contains $_.InstanceName } | Select-Object -First 1
+            Where-Object InstanceName -eq $monitor | Select-Object -First 1
         if ($p -and $p.MaxHorizontalImageSize -gt 0) {
             $r.Inches = [math]::Round([math]::Sqrt([math]::Pow($p.MaxHorizontalImageSize, 2) + [math]::Pow($p.MaxVerticalImageSize, 2)) / 2.54, 1)
         }
@@ -272,6 +298,7 @@ $os   = Get-CimInstance Win32_OperatingSystem
 $cpu  = Get-CimInstance Win32_Processor | Select-Object -First 1
 $pnp  = @(try { Get-CimInstance Win32_PnPEntity -ErrorAction Stop } catch { })
 $panel = Get-PanelInfo
+$diskInfo = Get-InternalDiskInfo
 
 $serialNumber = "$($bios.SerialNumber)".Trim()
 $hostname     = $env:COMPUTERNAME
@@ -283,13 +310,15 @@ $facts = @{
     Model           = "$($cs.Model)".Trim()
     CpuName         = "$($cpu.Name)".Trim()
     RamGB           = [math]::Round($cs.TotalPhysicalMemory / 1GB, 1)
-    DiskGB          = Get-PrimaryDiskSizeGB
+    DiskGB          = $diskInfo.GB
+    DiskCount       = $diskInfo.Count
     DiskMediaType   = Get-PrimaryDiskMediaType
     GpuNames        = @(@(try { Get-CimInstance Win32_VideoController -ErrorAction Stop | ForEach-Object Name } catch { }) +
                         @($pnp | Where-Object { $_.PNPClass -eq 'Display' } | ForEach-Object Name) | Where-Object { $_ } | Select-Object -Unique)
     PanelWidth      = $panel.Width
     PanelHeight     = $panel.Height
     PanelInches     = $panel.Inches
+    MonitorName     = $panel.Name
     HasTouch        = [bool]($pnp | Where-Object { $_.Name -match 'touch ?screen' })
     WifiAdapter     = $wifiName
     HasBluetooth    = [bool]($pnp | Where-Object { $_.PNPClass -eq 'Bluetooth' })
@@ -303,7 +332,7 @@ $facts = @{
 
 # Best-effort "new / unused" check: disk power-on hours (when the storage
 # driver exposes reliability counters), else the OS install date. It cannot
-# prove a laptop is factory-new, so an unreadable signal asks for a look.
+# prove a PC is factory-new, so an unreadable signal asks for a look.
 $installDate = $os.InstallDate
 $daysSinceInstall = if ($installDate) { (New-TimeSpan -Start $installDate -End (Get-Date)).Days } else { $null }
 
@@ -325,12 +354,12 @@ if ($null -ne $powerOnHours) {
 }
 Write-DetailLog ("Facts: " + ($facts | ConvertTo-Json -Compress))
 
-$eval = Get-Lot2Evaluation -Facts $facts
+$eval = Get-ContractEvaluation -Facts $facts
 
 Write-Host "`nInspecting $hostname (serial: $serialNumber) as $Inspector..." -ForegroundColor Cyan
 if ($eval.Model) {
     $alt = if ($eval.Model.Alternative) { ' - approved alternative' } else { '' }
-    Write-Host ("  Category {0}: {1}{2}  [{3}]" -f $eval.Category, $eval.Model.Name, $alt, $eval.Source) -ForegroundColor Cyan
+    Write-Host ("  {0} category {1}: {2}{3}  [{4}]" -f $eval.Model.Contract.Name, $eval.Model.Category, $eval.Model.Name, $alt, $eval.Source) -ForegroundColor Cyan
 }
 $checkLabels = [ordered]@{
     model = 'Model'; cpu = 'CPU'; ram = 'RAM'; storage = 'Storage'; gpu = 'Graphics'; display = 'Screen'
@@ -382,7 +411,7 @@ $record = [ordered]@{
     storageCheck      = Get-CheckText storage
     gpuNames          = ($facts.GpuNames -join '; ')
     gpuCheck          = Get-CheckText gpu
-    screen            = $(if ($facts.PanelWidth) { "$($facts.PanelWidth)x$($facts.PanelHeight)" + $(if ($facts.PanelInches) { " $($facts.PanelInches) inch" } else { '' }) } else { '' })
+    screen            = $(if ($facts.PanelWidth) { "$($facts.PanelWidth)x$($facts.PanelHeight)" + $(if ($facts.PanelInches) { " $($facts.PanelInches) inch" } else { '' }) + $(if ($facts.MonitorName) { " $($facts.MonitorName)" } else { '' }) } else { '' })
     displayCheck      = Get-CheckText display
     touchScreen       = $(if ($facts.HasTouch) { 'Yes' } else { 'No' })
     touchCheck        = Get-CheckText touch

@@ -92,11 +92,11 @@ jobs:
         run: |
           powershell -NoProfile -ExecutionPolicy Bypass -File tests\Test-NetworkRules.ps1 -Scripts "$PWD\scripts"
           if ($LASTEXITCODE -ne 0) { throw "Network rules test failed" }
-      - name: Lot 2 contract spec rules
+      - name: Contract spec rules (laptops and desktops)
         shell: powershell
         run: |
-          powershell -NoProfile -ExecutionPolicy Bypass -File tests\Test-Lot2Spec.ps1 -Scripts "$PWD\scripts"
-          if ($LASTEXITCODE -ne 0) { throw "Lot 2 spec test failed" }
+          powershell -NoProfile -ExecutionPolicy Bypass -File tests\Test-ContractSpec.ps1 -Scripts "$PWD\scripts"
+          if ($LASTEXITCODE -ne 0) { throw "Contract spec test failed" }
       - name: Windows Defender scan of the exe
         continue-on-error: true
         shell: powershell

@@ -11,14 +11,19 @@ Double-click `PC-Inspection.exe` on a flash disk and it:
 3. **Network:** if the Wi-Fi card has no working driver, installs drivers from
    `drivers\` on the flash disk, or downloads them from the links in
    `config.json`. Then adds your Wi-Fi networks and connects.
-4. **Specs:** checks the laptop against the **Lot 2 laptops contract**
-   (000008/G/ICB/2024/2025/RISA, SALTEL, Amendment No. 2). See below.
+4. **Specs:** checks the PC against its RISA contract: the **Lot 2 laptops
+   contract** (000008/G/ICB/2024/2025/RISA, SALTEL, Amendment No. 2) or the
+   **Desktops contract** (000002/G/ICB/2024/2025/RISA, MAICO LTD, Amendment
+   No. 2). See below.
 5. Shows **PASS / FAIL**, saves a row to `inspection-log.csv` on the flash
    disk, and uploads it to the Google Sheet.
 
-## What is checked (Lot 2 contract)
+## What is checked
 
-The contract models live in one table in `scripts/Lot2-Spec.ps1`:
+The contract models of both contracts live in one table in
+`scripts/Contract-Spec.ps1`.
+
+### Lot 2 laptops (SALTEL)
 
 | Category | Contract model | Approved alternative (Amendment 2) | RAM / SSD |
 |---|---|---|---|
@@ -27,20 +32,51 @@ The contract models live in one table in `scripts/Lot2-Spec.ps1`:
 | 7 | HP ZBook Fury 16 G11, i7-14650HX, RTX 40 series 8GB | HP OMEN 16, Core Ultra 7 255H, RTX 5060 | 16GB / 1TB |
 | 8 | GETAC X600 Pro, i7-11850HE, Quadro RTX 3000 | none | 32GB / 2TB |
 
-The category is detected, never asked. The laptop's model name gives the
-contract models it can be. Categories 5 and 6 are the same EliteBook 640 G11,
-so the tool checks the laptop against both and keeps the one it fits best
-(fewest *Below spec*, then most exact *Meets spec*). Every row also carries what
-the tool saw (CPU, RAM, disk, graphics, screen, touch, fingerprint reader,
-battery, TPM, BIOS), so a laptop that is not a contract model is still described.
+### Desktops (MAICO LTD)
+
+| Category | Contract model | CPU | Graphics | RAM / SSD | Monitor |
+|---|---|---|---|---|---|
+| 1 | HP Pro Mini 400 G9 Desktop PC | i5-14500T | Intel UHD | 8GB / 256GB | HP E22 G5, 21.5 inch, 1920x1080 |
+| 2 | HP Pro Mini 400 G9 Desktop PC | i7-14700T | Intel UHD | 8GB / 512GB | HP E22 G5, 21.5 inch, 1920x1080 |
+| 3 | HP Pro Mini 400 G9 Desktop PC | i7-14700T | Intel UHD | 16GB / 1TB | HP P24h G5, 23.8 inch, 1920x1080 |
+| 4 | HP Z2 Tower G9 Workstation Desktop PC | i9-14900 | RTX 4070 16GB | 32GB / 2x1TB | HP Z27n G2, 27 inch, 2560x1440 |
+| 5 | HP Z2 Tower G9 Workstation Desktop PC | i9-14900K | RTX 4070 16GB | 64GB / 2x1TB | HP OMEN 32c, curved 31.5 inch, 3840x2160 |
+
+Desktop rows go to the same Sheet, with Category **Desktop 1** to **Desktop 5**.
+Laptop rows keep the bare category number (5 to 8).
+The screen check reads the monitor plugged into the desktop. Storage is the
+total of all the PC's own disks. The flash disk is not counted.
+Desktops have no camera, touch, fingerprint or battery check.
+
+### How the category is found
+
+The category is detected, never asked. The PC's model name gives the contract
+models it can be. Some models share a name: the EliteBook 640 G11 is laptop
+category 5 and 6, the Pro Mini 400 G9 is desktop 1, 2 and 3, and the Z2 Tower
+G9 is desktop 4 and 5. The tool then checks the PC against each of them and
+keeps the closest:
+
+1. The exact contract CPU first, then a better CPU. The CPU names the category.
+2. Fewest *Below spec* on CPU, RAM, storage and graphics.
+3. Most exact *Meets spec* on those. A wrong monitor or touch screen cannot
+   move the PC into a lower category.
+4. Fewest *Below spec*, then most *Meets spec*, over all checks.
+5. If still tied, the lower category.
+
+So a Pro Mini with an i7-14700T, 8GB and 256GB is held to desktop 2 and fails
+on storage. It does not pass as desktop 1.
+Every row also carries what the tool saw (CPU, RAM, disk, graphics, screen,
+touch, fingerprint reader, battery, TPM, BIOS), so a PC that is in neither
+contract is still described.
 
 Each check is **Meets spec**, **Above spec**, **Below spec** or **Check by hand**.
 The PC **FAILs** on any *Below spec*, and when the model, CPU, RAM, storage,
-graphics (categories 7 and 8), Wi-Fi 6E card, Windows 11 Pro or activation
-cannot be read. *Check by hand* on the screen, touch, fingerprint reader,
-battery, Bluetooth, camera or TPM only goes into the notes.
-The amendment lists only CPU, graphics, RAM, storage and screen for the
-alternative models, so the fingerprint and battery checks are skipped for them.
+graphics (laptop categories 7 and 8, desktop categories 4 and 5), Wi-Fi 6E
+card, Windows 11 Pro or activation cannot be read. *Check by hand* on the
+screen, touch, fingerprint reader, battery, Bluetooth, camera or TPM only goes
+into the notes. The laptop amendment lists only CPU, graphics, RAM, storage and
+screen for the alternative models, so the fingerprint and battery checks are
+skipped for them.
 Things Windows cannot see (keyboard backlight, ports, carry bag, privacy
 shutter, power adapter) are listed on the Sheet's **Contract Specs** tab
 for a look by eye.
@@ -134,8 +170,8 @@ flash disk on that PC later. Wi-Fi passwords are never written to the logs.
 ## Files
 
 - `main.go` — the exe: elevates, unpacks the embedded scripts, runs them.
-- `scripts/Inspect-PC.ps1` — the inspection (reads the laptop, log, upload).
-- `scripts/Lot2-Spec.ps1` — the Lot 2 contract models and the PASS/FAIL rules (tested by `tests/Test-Lot2Spec.ps1`).
+- `scripts/Inspect-PC.ps1` — the inspection (reads the PC, log, upload).
+- `scripts/Contract-Spec.ps1` — the laptop and desktop contract models and the PASS/FAIL rules (tested by `tests/Test-ContractSpec.ps1`).
 - `scripts/Setup-Network.ps1` — drivers + Wi-Fi + internet check.
 - `flashdisk/` — files that go on the flash disk next to the exe.
 - `build/make-bat.py` — builds `PC-Inspection.bat`, a one-file backup of the exe (scripts embedded) for PCs where antivirus blocks the exe.

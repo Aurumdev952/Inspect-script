@@ -16,13 +16,14 @@ ON EACH PC:
      (or PC-Inspection.bat - same thing, use it if the exe is blocked)
   3. When it says "You can REMOVE THE FLASH DISK now", pick your name
      from the list (Enter = last used), then take the flash disk out and
-     go to the next PC - this PC keeps going on its own. The laptop's
-     contract category is detected automatically.
+     go to the next PC - this PC keeps going on its own. The PC's
+     contract and category are detected automatically.
   4. Come back later for the PASS / FAIL result, then press Enter.
 
   The tool: installs missing network drivers, adds the Wi-Fi and connects,
-  checks the laptop against the Lot 2 laptops contract (model, CPU, RAM,
-  SSD, graphics, screen, touch, Wi-Fi 6E, Windows 11 Pro, activation...),
+  checks the PC against its contract, Lot 2 laptops or Desktops (model,
+  CPU, RAM, SSD, graphics, screen, touch, Wi-Fi 6E, Windows 11 Pro,
+  activation...),
   then uploads the result.
   Results: uploaded to the Google Sheet, saved on the PC in
   C:\ProgramData\PC-Inspection\inspection-log.csv, and copied to the
